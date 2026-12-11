@@ -117,6 +117,53 @@ const scenarios = [
            <button id="a1">允许</button><button id="a2">批准</button><button id="deny">拒绝</button></div>`,
     expectClicked: ['a1'],   // 只批一次，不走到第二个
   },
+  {
+    // 截图里的真实结构：右侧面板「允许一次」带下拉箭头 + 嵌套菜单
+    name: '带下拉箭头的「允许一次 ▾」：能认出并点击',
+    html: `<div id="card"><p>允许 Muse 打开与该主机的直接连接？</p>
+           <button id="allow">允许一次
+             <svg viewBox="0 0 10 10"><path d="M0 0"/></svg>
+             <span role="menu" aria-hidden="true">允许一次 总是允许此站点</span>
+           </button><button id="deny">拒绝</button></div>`,
+    expectClicked: ['allow'],
+  },
+  {
+    // 下拉菜单里的「总是允许此站点」绝不能单独命中
+    name: '菜单里的「总是允许此站点」不是可点项',
+    html: `<div id="card"><p>允许 Muse 执行？</p>
+           <button id="allow">允许一次</button><button id="deny">拒绝</button>
+           <div role="menu"><button id="standing">总是允许此站点</button></div></div>`,
+    expectClicked: ['allow'],   // 只点一次性，绝不点常驻
+  },
+  {
+    // 截图里的真实情况：同一审批请求在聊天内卡片和右侧面板各渲染一次。
+    // 正文是同一句话 → 指纹相同 → 只批一次，不重复点。
+    name: '聊天内卡片与侧栏面板是同一请求：只批一次',
+    html: `<div data-testid="hatch-inline-approval-card" id="inline">
+             <p>允许 Muse 打开与该主机的直接连接？</p>
+             <button id="inlineAllow">允许一次</button><button id="inlineDeny">拒绝</button></div>
+           <div id="sidebar"><p>需要审核 允许 Muse 打开与该主机的直接连接？</p>
+             <button id="sideAllow">允许一次 ▾</button><button id="sideDeny">拒绝</button></div>`,
+    expectClicked: ['inlineAllow'],
+    settleMs: 3200,
+  },
+  {
+    // 回归：blocked 词表曾经用裸子串，「推送提交」撞上「推送」被误拦。
+    name: '正文含「推送提交」等正常词：不被权限表误拦',
+    html: `<div id="c1"><p>允许 Muse 推送提交到 feat-a？</p>
+             <button id="a1">允许一次</button><button id="d1">拒绝</button></div>
+           <div id="c2"><p>允许 Muse 通知我构建结果并订阅 CI 状态？</p>
+             <button id="a2">允许一次</button><button id="d2">拒绝</button></div>`,
+    expectClicked: ['a1', 'a2'],
+    settleMs: 3200,
+  },
+  {
+    // 真权限卡仍然要拦：问句形态的「接收通知」
+    name: '「是否允许接收通知」：仍然硬拦',
+    html: `<div id="c1"><p>是否允许接收通知？</p>
+             <button id="a1">允许</button><button id="d1">拒绝</button></div>`,
+    expectClicked: [],
+  },
 ];
 
 async function run() {
@@ -137,7 +184,7 @@ async function run() {
     await s.send('Page.navigate', { url: 'file:///' + tmp.replace(/\\/g, '/') });
     await sleep(400);
     await s.eval(SCRIPT);
-    await sleep(1800);   // 等一轮扫描 + 限速窗口
+    await sleep(sc.settleMs || 1800);   // 等扫描 + 限速窗口
 
     const clicks = await s.eval('window.__clicks.slice()');
     const got = [...new Set(clicks)].sort().join(',');

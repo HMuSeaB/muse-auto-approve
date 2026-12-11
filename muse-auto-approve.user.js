@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Muse 自动批准
 // @namespace    slate.local.muse-auto-approve
-// @version      1.3.0
+// @version      1.4.0
 // @description  muse.ai 审批面板一出现就自动点「允许 / 批准」，刷新后自动展开审批面板；只点一次性授权，永不点常驻授权与权限/令牌类同意卡
 // @match        https://muse.ai/*
 // @match        https://*.muse.ai/*
@@ -27,9 +27,17 @@
  *        一次自动点击就把授权升级成常驻，比多点几次糟糕得多，这种卡片留给人来点。
  *     b) 权限类 / 凭证类同意卡整块硬拦：通知、摄像头、麦克风、定位、剪贴板，
  *        以及 Connector / API token / 粘贴令牌。这些不是「审批」，是别人拿你账号的凭据。
+ *        （拦截词是带语境的短语，不是裸词——中文没词边界，「推送提交」不该撞「推送」。）
  *     c) 优先走 muse 自己的 DOM 标记 data-testid="hatch-inline-approval-card"，
  *        文字启发式只在标记缺失时兜底。
  *     d) 同一张卡最多点一次（不因卡片残留而逐个走完所有正选项，避免权限升级）。
+ *
+ * 3.6 v1.4 修正（对着真实页面截图改的）：
+ *     a) 按钮文字改取「按钮自身」而不是整块 textContent。muse 的「允许一次 ▾」是
+ *        下拉选择器，整块取文字会把菜单里的「总是允许此站点」一起吞进来，永远匹配不上。
+ *        现在跳过 role=menu/listbox/tooltip 和 aria-hidden 的子节点，并剥掉尾部箭头。
+ *     b) 同一审批请求会在聊天内卡片和右侧面板各渲染一次，指纹（只看卡片正文、
+ *        剔掉按钮文字与面板标签）命中就只批一次，不重复点。
  *
  * 4. 纯 DOM 点击，不动鼠标，所以后台标签页也生效，你该干嘛干嘛。
  *
@@ -56,11 +64,28 @@
 
     // 权限 / 凭证类同意卡：整块硬拦，连成对判断都不做。
     // 通知、摄像头这些一旦点了就是给站方长期权限；Connector / token 是拿你账号的凭据。
-    blocked: ['通知', '通知权限', '摄像头', '麦克风', '位置', '定位', '剪贴板', '屏幕共享',
-              '订阅', '邮件订阅', '营销', '推送', 'Connector', 'API token', '访问令牌',
-              '粘贴令牌', 'access token', 'API key',
-              'notification', 'camera', 'microphone', 'location', 'clipboard',
-              'subscribe', 'newsletter', 'marketing', 'push'],
+    //
+    // 注意：中文没有词边界，裸子串会误伤——「推送提交」撞「推送」、「通知我」撞「通知」。
+    // 所以每条都是带语境的短语，而不是单个词。改这里时务必跑 test/safety.test.mjs。
+    blocked: [
+      // 浏览器权限：都是「是否允许…通知/摄像头」这种问句
+      '接收通知', '允许通知', '开启通知', '发送通知', '桌面通知', '通知权限', '通知你',
+      '访问摄像头', '使用摄像头', '打开摄像头', '摄像头权限',
+      '访问麦克风', '使用麦克风', '麦克风权限',
+      '获取你的位置', '访问你的位置', '使用你的位置', '位置信息', '地理位置', '精确定位',
+      '读取剪贴板', '访问剪贴板', '剪贴板权限', '共享你的屏幕', '共享屏幕',
+      // 营销 / 订阅
+      '订阅我们的', '邮件订阅', '订阅邮件', '营销邮件', '营销信息', '接收推送',
+      '推送通知',
+      // 凭证 / Connector
+      'Connector', 'API token', 'API key', '访问令牌', '粘贴令牌', '粘贴你的令牌',
+      'access token', 'api_token',
+      // 英文权限问句（有词边界，安全）
+      'enable notifications', 'allow notifications', 'send notifications',
+      'access your camera', 'use your camera', 'access your microphone', 'use your microphone',
+      'access your location', 'use your location', 'clipboard access', 'read your clipboard',
+      'share your screen', 'subscribe to our', 'newsletter', 'marketing email',
+    ],
 
     // muse 自己的审批卡标记。有标记就优先走它，比文字启发式可靠得多。
     cardSelector: '[data-testid="hatch-inline-approval-card"]',
@@ -81,6 +106,9 @@
     debounceMs: 150,
     minGapMs: 1200,
     sameSpotMs: 1000,
+    // 同一个审批请求会在聊天内卡片和右侧面板各渲染一次。指纹 = 按钮文字 + 卡片正文，
+    // 命中就说明是同一件事，不重复点。窗口内的重复呈现只批一次。
+    fpMs: 15000,
     onlyPaired: true,
     dryRun: false,
     verbose: true,          // 跳过原因打 console.debug
@@ -90,6 +118,7 @@
 
   const clicked = new WeakSet();
   const spots = new Map();
+  const fingerprints = new Map(); // 审批请求指纹 → 上次点击时间
   const toldSkip = new Map();     // 跳过原因去重，避免刷屏
   let enabled = true;
   let count = 0;
@@ -143,7 +172,33 @@
     return true;
   }
 
-  const label = (el) => norm(el.getAttribute('aria-label') || el.textContent);
+  // 尾部装饰：下拉箭头、菜单折角等。muse 的「允许一次 ▾」是个选择器，
+  // 直接取 textContent 会把菜单里的「总是允许此站点」一起吞进来，永远匹配不上。
+  const DECOR_TAIL = /[\s\u25be\u25b4\u2304\u2303\u02c5\u02c4\u2228\u2227\u203a\u00bb\u2192\u2325\u25bf\u25b5\u25b8\u25b9\u25bc\u25b2\u23f5\u23f4]+$/;
+
+  // 按钮自己的文字：优先 aria-label，其次只取「直接子节点」里的文本，
+  // 跳过嵌套的菜单/弹出层（下拉选项、tooltip 都挂在这类子节点里）。
+  function ownText(el) {
+    let s = '';
+    for (const n of el.childNodes) {
+      if (n.nodeType === 3) s += n.nodeValue;                       // 纯文本节点
+      else if (n.nodeType === 1) {
+        const role = n.getAttribute && n.getAttribute('role');
+        // 跳过 popup / menu / listbox 这类下拉容器，它们不是按钮标签
+        if (role === 'menu' || role === 'listbox' || role === 'tooltip') continue;
+        if (n.getAttribute && (n.getAttribute('aria-hidden') === 'true')) continue;
+        if (n.tagName === 'SVG' || n.tagName === 'svg') continue;    // 图标不算文字
+        s += n.textContent || '';
+      }
+    }
+    return s;
+  }
+
+  const label = (el) => {
+    const al = el.getAttribute('aria-label');
+    const raw = al || ownText(el) || el.textContent;
+    return norm(raw).replace(DECOR_TAIL, '');
+  };
 
   const SEL = 'button, [role="button"], a, input[type="button"]';
 
@@ -227,7 +282,24 @@
   }
 
   // 卡片正文：配对容器的文字。用来判断「常驻授权」和「权限/凭证卡」。
-  const cardText = (box) => norm(box ? box.textContent : '');
+  // 面板标签（「需要审核」「批准记录」）不是审批内容，去掉后两张卡才可比对。
+  const PANEL_NOISE = /需要审核|批准记录|待审批|审批面板|Muse想在你|详情|展开/g;
+  const cardText = (box) => norm(box ? String(box.textContent).replace(PANEL_NOISE, '') : '');
+
+  // 审批请求本身：卡片正文里**剔掉所有按钮文字**后的部分。
+  // 同一请求在聊天内卡片和右侧面板各渲染一次，两张卡的区别只在按钮布局
+  // （「允许一次」vs「允许一次 ▾」），正文是同一句话——所以指纹只能看正文。
+  function requestText(box) {
+    if (!box) return '';
+    let s = String(box.textContent || '');
+    for (const b of box.querySelectorAll(SEL)) {
+      const raw = norm(b.textContent);   // 原始文案（含 ▾ 等装饰）
+      const lab = label(b);              // 剥掉装饰后的文案
+      if (raw) s = s.split(raw).join('');
+      if (lab && lab !== raw) s = s.split(lab).join('');
+    }
+    return norm(s.replace(PANEL_NOISE, '')).replace(new RegExp(DECOR_TAIL.source, 'g'), '').slice(0, 160);
+  }
 
   // 标记卡优先：muse 自己打的 data-testid 比文字启发式可靠。
   // 有标记就走这条路，卡片里必须有可点的「拒绝」才算真审批卡。
@@ -317,7 +389,17 @@
         const sig = `${text}@${Math.round(r.left)},${Math.round(r.top)}`;
         if (now - (spots.get(sig) || 0) < CFG.sameSpotMs) continue;
 
+        // 同一审批请求的重复呈现（聊天内卡片 + 右侧面板）只批一次。
+        // 指纹只看「正文」，不看按钮文字/布局，两张卡的正文是同一句话。
+        const req = requestText(pair.box);
+        const fp = req ? req.slice(0, 160) : '';
+        if (fp && now - (fingerprints.get(fp) || 0) < CFG.fpMs) {
+          noteSkip('fp:' + fp.slice(0, 40), `「${text}」是同一审批请求的重复呈现，已批过一次`);
+          continue;
+        }
+
         spots.set(sig, now);
+        fingerprints.set(fp, now);
         clicked.add(el);
         if (pair.box) clicked.add(pair.box);   // 整卡一次性：同一张卡只批一次
         lastClickAt = now;
