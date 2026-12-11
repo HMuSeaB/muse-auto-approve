@@ -1,6 +1,9 @@
 # 本地改动前的快照，不属于源码
 .backup/
 
+# 本地 agent 记忆，不属于源码
+.workbuddy/
+
 # 编辑器 / 系统
 .vscode/
 .idea/
