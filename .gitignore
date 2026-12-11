@@ -1,0 +1,13 @@
+# 本地改动前的快照，不属于源码
+.backup/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# 依赖与日志（本项目零依赖，纯防御）
+node_modules/
+*.log
