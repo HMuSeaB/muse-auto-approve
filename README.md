@@ -3,6 +3,9 @@
 muse.ai 的审批面板一出现就自动点「允许 / 批准」，省掉自测提 PR 时那一堆重复审核。
 纯页面内点击，不动鼠标，后台标签页也生效。
 
+安装地址（Tampermonkey 会直接弹出安装页）：
+<https://raw.githubusercontent.com/HMuSeaB/muse-auto-approve/main/muse-auto-approve.user.js>
+
 ```
 muse-auto-approve.user.js   长期用，装进 Tampermonkey
 console-snippet.js          一次性试，粘进控制台
